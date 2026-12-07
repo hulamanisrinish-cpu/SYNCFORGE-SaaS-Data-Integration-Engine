@@ -3,6 +3,7 @@ import { Button, Drawer, Input, Select, Space, Switch, Table, Tag, Typography } 
 import type { TablePaginationConfig } from 'antd';
 import dayjs from 'dayjs';
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import PageHeader from '../components/PageHeader';
 import SourceTag, { sourceOptions } from '../components/SourceTag';
@@ -16,7 +17,13 @@ export default function Records() {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
-  const [source, setSource] = useState<Source | undefined>();
+  // Deep-linkable filter: /records?source=github (used by the README screenshots and by operators
+  // sharing a view).
+  const [params, setParams] = useSearchParams();
+  const [source, setSource] = useState<Source | undefined>(() => {
+    const value = params.get('source');
+    return sourceOptions.some((option) => option.value === value) ? (value as Source) : undefined;
+  });
   const [type, setType] = useState<string>();
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -50,7 +57,20 @@ export default function Records() {
       {error && <Typography.Paragraph type="danger">{error}</Typography.Paragraph>}
       <div className="toolbar">
         <Input allowClear prefix={<SearchOutlined />} placeholder="Search name, email, title or source ID" value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} />
-        <Select allowClear placeholder="All sources" value={source} onChange={(value) => { setPage(1); setSource(value); }} options={sourceOptions} />
+        <Select
+          allowClear
+          placeholder="All sources"
+          value={source}
+          onChange={(value) => {
+            setPage(1);
+            setSource(value);
+            const next = new URLSearchParams(params);
+            if (value) next.set('source', value);
+            else next.delete('source');
+            setParams(next, { replace: true });
+          }}
+          options={sourceOptions}
+        />
         <Select allowClear placeholder="All record types" value={type} onChange={(value) => { setPage(1); setType(value); }} options={recordTypeOptions} />
         <Space className="deleted-toggle">
           <Switch size="small" checked={includeDeleted} onChange={(value) => { setPage(1); setIncludeDeleted(value); }} />

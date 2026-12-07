@@ -80,12 +80,14 @@ export default function Dashboard() {
           : sources.map((source) => {
               // Missing provider credentials are a setup state, not a pipeline failure.
               const unconfigured = Boolean(source.error && /is not configured/i.test(source.error));
+              // A provider quota stop is a paused stream, not a data failure: the checkpoint is saved.
+              const rateLimited = Boolean(source.error && /\b(403|429)\b|rate limit/i.test(source.error));
               return (
               <Col xs={24} lg={12} xl={6} key={source.source}>
                 <Card className="source-card">
                   <div className="source-head">
                     <SourceTag source={source.source} />
-                    {source.status === 'success' ? <CheckCircleFilled className="ok" /> : unconfigured ? <ClockCircleOutlined className="muted" /> : source.status === 'failed' ? <ExclamationCircleFilled className="bad" /> : <ClockCircleOutlined className="muted" />}
+                    {source.status === 'success' ? <CheckCircleFilled className="ok" /> : unconfigured || rateLimited ? <ClockCircleOutlined className="muted" /> : source.status === 'failed' ? <ExclamationCircleFilled className="bad" /> : <ClockCircleOutlined className="muted" />}
                   </div>
                   <div className="source-count">{source.records.toLocaleString()}</div>
                   <Typography.Text type="secondary">normalized records</Typography.Text>
@@ -112,6 +114,8 @@ export default function Dashboard() {
                   {source.error &&
                     (unconfigured ? (
                       <div className="source-hint">Not configured — add the provider credentials to .env, then run a sync.</div>
+                    ) : rateLimited ? (
+                      <div className="source-hint">Provider rate limit reached — the stream checkpoint is saved and the next run resumes from it.</div>
                     ) : (
                       <Alert type="error" message={source.error} showIcon />
                     ))}
