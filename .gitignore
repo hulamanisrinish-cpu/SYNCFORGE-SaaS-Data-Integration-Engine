@@ -1,0 +1,11 @@
+.DS_Store
+node_modules/
+dist/
+.env
+*.log
+coverage/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+.secrets/
+.cloud-attachments/

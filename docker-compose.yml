@@ -1,0 +1,118 @@
+x-backend-env: &backend-env
+  NODE_ENV: production
+  LOG_LEVEL: info
+  FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:8080}
+  DB_HOST: mysql
+  DB_PORT: 3306
+  DB_NAME: syncflow
+  DB_USER: syncflow
+  DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+  DB_POOL_MIN: 2
+  DB_POOL_MAX: 10
+  ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+  SYNC_CRON: ${SYNC_CRON:-*/5 * * * *}
+  SYNC_TIMEZONE: ${SYNC_TIMEZONE:-UTC}
+  SYNC_RETRY_DELAYS_MS: ${SYNC_RETRY_DELAYS_MS:-1000,2000,4000}
+  SYNC_PAGE_SIZE: ${SYNC_PAGE_SIZE:-100}
+  SYNC_OVERLAP_MS: ${SYNC_OVERLAP_MS:-300000}
+  SYNC_SAFETY_LAG_MS: ${SYNC_SAFETY_LAG_MS:-60000}
+  SYNC_MAX_ATTEMPTS: ${SYNC_MAX_ATTEMPTS:-3}
+  SYNC_WORKER_POLL_MS: ${SYNC_WORKER_POLL_MS:-1500}
+  SYNC_LEASE_MS: ${SYNC_LEASE_MS:-120000}
+  HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:-}
+  HUBSPOT_WEBHOOK_CLIENT_SECRET: ${HUBSPOT_WEBHOOK_CLIENT_SECRET:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:3000/auth/google/callback}
+  GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN:-}
+  GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:-primary}
+  GOOGLE_WEBHOOK_CHANNEL_TOKEN: ${GOOGLE_WEBHOOK_CHANNEL_TOKEN:-}
+  GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-swtsanjay/syncflow}
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  PAYMENTS_WEBHOOK_SECRET: ${PAYMENTS_WEBHOOK_SECRET:?set PAYMENTS_WEBHOOK_SECRET in .env}
+  DEMO_CONTROLS_ENABLED: ${DEMO_CONTROLS_ENABLED:-false}
+  DEMO_CONTROL_KEY: ${DEMO_CONTROL_KEY:-}
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: syncflow
+      MYSQL_USER: syncflow
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      TZ: UTC
+    ports:
+      - "${DB_PORT:-3306}:3306"
+    volumes:
+      - syncforge_mysql:/var/lib/mysql
+    command: ["--default-time-zone=+00:00", "--innodb-buffer-pool-size=512M"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      <<: *backend-env
+      PORT: 3000
+      # Execution belongs to the worker service in this topology.
+      SYNC_WORKER_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "dist/src/worker-entry.js"]
+    environment:
+      <<: *backend-env
+      WORKER_ID: compose-worker-1
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "dist/src/scheduler-entry.js"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:3000
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  syncforge_mysql:
