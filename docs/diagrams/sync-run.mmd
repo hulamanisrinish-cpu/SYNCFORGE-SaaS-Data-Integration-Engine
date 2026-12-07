@@ -1,0 +1,46 @@
+sequenceDiagram
+  autonumber
+  participant C as Client / cron
+  participant A as API
+  participant Q as sync_jobs
+  participant W as Worker
+  participant L as sync_locks
+  participant P as Provider
+  participant D as MySQL
+
+  C->>A: POST /sync {sources}
+  A->>Q: INSERT job (dedupe on active sources)
+  A-->>C: 202 {jobId, deduplicated}
+
+  W->>Q: claim: FOR UPDATE SKIP LOCKED, lease
+  W->>L: acquire per-source lease
+  W->>D: read stream_state checkpoint
+
+  loop each page
+    W->>P: GET page (frozen window, cursor)
+    P-->>W: records + next cursor / sync token
+    W->>D: BEGIN
+    W->>D: existence queries (unified, provider)
+    W->>D: multi-row upserts (250 rows/chunk)
+    W->>D: sighting rows for this run
+    W->>D: checkpoint update
+    W->>D: COMMIT
+  end
+
+  alt full sync finished
+    W->>D: mark unseen records as tombstones
+    W->>D: store schema version
+  end
+
+  W->>D: advance watermark, close sync_logs, complete job
+  W->>L: release source lease
+
+  alt transient failure
+    P--xW: 5xx / timeout
+    W->>Q: requeue with backoff, keep committed checkpoint
+  end
+
+  alt invalid checkpoint
+    W->>D: clear stream checkpoint
+    W->>P: single full backfill in same execution
+  end

@@ -1,0 +1,526 @@
+openapi: 3.0.3
+info:
+  title: SYNCFORGE API
+  version: 2.0.0
+  description: |
+    API contract for the SYNCFORGE synchronization engine: connectors and schemas,
+    the durable job queue, normalized records, execution logs, webhooks, mock
+    payments and the guarded demo lab.
+
+    Job creation is asynchronous. `POST /sync` and every webhook return a durable
+    job id; execution happens in the worker and is observable through `/jobs`,
+    `/logs` and `/queue`.
+servers:
+  - url: http://localhost:3000
+tags:
+  - name: System
+  - name: Connectors
+  - name: Jobs
+  - name: Records
+  - name: Data quality
+  - name: Webhooks
+  - name: Auth
+  - name: Demo
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Process liveness (no database access)
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+  /ready:
+    get:
+      tags: [System]
+      summary: Database-backed readiness
+      responses:
+        '200': {description: Ready}
+        '500': {description: Database unavailable}
+  /metrics:
+    get:
+      tags: [System]
+      summary: Prometheus text metrics, including queue depth from MySQL
+      responses:
+        '200':
+          description: Exposition
+          content:
+            text/plain:
+              schema: {type: string}
+  /status:
+    get:
+      tags: [System]
+      summary: Per-source state, record counts, failures and stream checkpoints
+      responses:
+        '200':
+          description: Source status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/SourceStatus'}}
+  /streams:
+    get:
+      tags: [Connectors]
+      summary: Connector catalog
+      parameters:
+        - in: query
+          name: validate
+          schema: {type: boolean, default: false}
+          description: Probe each provider with validateConnection and include `health`.
+      responses:
+        '200':
+          description: Catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/StreamCatalog'}}
+  /schemas:
+    get:
+      tags: [Data quality]
+      summary: Latest discovered schema per source and stream
+      responses:
+        '200':
+          description: Schemas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/Schema'}}
+  /schema-changes:
+    get:
+      tags: [Data quality]
+      summary: Full schema discovery history
+      responses:
+        '200': {description: History}
+  /schemas/{source}/{stream}/discover:
+    post:
+      tags: [Data quality]
+      summary: Re-sample a stream, store a new schema version when fields change
+      parameters:
+        - {in: path, name: source, required: true, schema: {$ref: '#/components/schemas/Source'}}
+        - {in: path, name: stream, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Discovery result with version, changed flag and diff
+          content:
+            application/json:
+              schema: {type: object}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /validation-errors:
+    get:
+      tags: [Data quality]
+      summary: Records rejected during normalization or validation
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - {in: query, name: source, schema: {$ref: '#/components/schemas/Source'}}
+      responses:
+        '200': {description: Paginated validation errors}
+  /audit-log:
+    get:
+      tags: [Data quality]
+      summary: Actor, action, target and metadata for privileged operations
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200': {description: Paginated audit entries}
+  /sync:
+    post:
+      tags: [Jobs]
+      summary: Enqueue a synchronization job
+      description: |
+        Deduplicated by source set while an equivalent job is queued or running.
+        Returns immediately; use `/jobs/{id}` to observe progress.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sources:
+                  type: array
+                  minItems: 1
+                  items: {$ref: '#/components/schemas/Source'}
+            example: {sources: [github, payments]}
+      responses:
+        '202':
+          description: Job accepted
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobAccepted'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429': {description: Enqueue rate limit exceeded}
+  /jobs:
+    get:
+      tags: [Jobs]
+      summary: List durable jobs, newest first
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - in: query
+          name: status
+          schema: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+      responses:
+        '200':
+          description: Job page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/SyncJob'}}
+                  pagination: {$ref: '#/components/schemas/Pagination'}
+  /jobs/{id}:
+    get:
+      tags: [Jobs]
+      summary: One job with its per-source execution logs
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Job and logs}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /jobs/{id}/cancel:
+    post:
+      tags: [Jobs]
+      summary: Request cancellation (applied at the next checkpoint)
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Cancellation result}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /jobs/{id}/retry:
+    post:
+      tags: [Jobs]
+      summary: Re-queue a finished job
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: New job}
+        '409': {description: Job not retryable or an equivalent job is active}
+  /queue:
+    get:
+      tags: [Jobs]
+      summary: Queue depth by status plus active source locks
+      responses:
+        '200':
+          description: Queue snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      depth:
+                        type: object
+                        additionalProperties: {type: integer}
+                      locks:
+                        type: array
+                        items: {$ref: '#/components/schemas/SourceLock'}
+  /records:
+    get:
+      tags: [Records]
+      summary: Search, filter, sort and page normalized records
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - {in: query, name: search, schema: {type: string}}
+        - {in: query, name: source, schema: {$ref: '#/components/schemas/Source'}}
+        - {in: query, name: recordType, schema: {type: string}}
+        - {in: query, name: status, schema: {type: string}}
+        - {in: query, name: sortBy, schema: {type: string, enum: [sourceUpdatedAt, createdAt, name, amount, status]}}
+        - {in: query, name: sortOrder, schema: {type: string, enum: [asc, desc]}}
+        - {in: query, name: includeDeleted, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: Record page
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordPage'}
+  /records/{id}:
+    get:
+      tags: [Records]
+      summary: One record including provider payload
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: Record}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /logs:
+    get:
+      tags: [Records]
+      summary: Execution logs
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - {in: query, name: source, schema: {$ref: '#/components/schemas/Source'}}
+        - {in: query, name: status, schema: {type: string, enum: [running, success, failed]}}
+        - {in: query, name: jobId, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Log page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/SyncLog'}}
+                  pagination: {$ref: '#/components/schemas/Pagination'}
+  /webhooks/hubspot:
+    post:
+      tags: [Webhooks]
+      summary: Verified HubSpot notification; enqueues a HubSpot reconciliation job
+      responses:
+        '202': {description: Job enqueued}
+        '401': {description: Signature invalid}
+  /webhooks/calendar:
+    post:
+      tags: [Webhooks]
+      summary: Verified Google Calendar notification; enqueues a Calendar job
+      responses:
+        '202': {description: Job enqueued}
+        '401': {description: Channel token invalid}
+  /webhooks/payments:
+    post:
+      tags: [Webhooks]
+      summary: HMAC-verified payment event; idempotent upsert
+      responses:
+        '204': {description: Applied}
+        '401': {description: Signature invalid}
+  /auth/google:
+    get:
+      tags: [Auth]
+      summary: Start the Google OAuth consent flow
+      responses:
+        '302': {description: Redirect to Google}
+  /auth/google/callback:
+    get:
+      tags: [Auth]
+      summary: Exchange the code; writes the refresh token to a 0600 file
+      parameters:
+        - {in: query, name: code, schema: {type: string}}
+        - {in: query, name: state, schema: {type: string}}
+      responses:
+        '200': {description: HTML confirmation page; token is never returned or logged}
+        '400': {description: State mismatch, denial or missing refresh token}
+  /mock/payments:
+    get:
+      tags: [Demo]
+      summary: All 20 deterministic mock payments
+      responses:
+        '200': {description: Payments}
+  /mock/payments/incremental:
+    get:
+      tags: [Demo]
+      summary: Cursor page over the mock dataset
+      parameters:
+        - {in: query, name: cursor, required: true, schema: {type: integer}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200': {description: Page with nextCursor and hasMore}
+        '410': {description: Cursor expired}
+  /demo/{action}:
+    post:
+      tags: [Demo]
+      summary: Guarded fault-injection and reset actions
+      security: [{DemoKey: []}]
+      parameters:
+        - in: path
+          name: action
+          required: true
+          schema:
+            type: string
+            enum:
+              - expire-hubspot-cursor
+              - expire-calendar-token
+              - expire-github-cursor
+              - duplicate-webhook
+              - fail-hubspot
+              - fail-calendar
+              - fail-payments
+              - fail-github
+              - reset-database
+      responses:
+        '200': {description: Action completed}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: Unknown action or demo controls disabled}
+components:
+  securitySchemes:
+    DemoKey: {type: apiKey, in: header, name: X-Demo-Key}
+    AdminKey: {type: apiKey, in: header, name: x-api-key}
+  parameters:
+    Page: {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
+    PageSize: {in: query, name: pageSize, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+  responses:
+    BadRequest:
+      description: Invalid request
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    NotFound:
+      description: Resource not found
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    Unauthorized:
+      description: Key or signature invalid
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+  schemas:
+    Source: {type: string, enum: [hubspot, calendar, payments, github]}
+    Health:
+      type: object
+      properties:
+        status: {type: string, example: ok}
+        service: {type: string, example: syncforge-api}
+        timestamp: {type: string, format: date-time}
+    StreamSummary:
+      type: object
+      properties:
+        name: {type: string}
+        label: {type: string}
+        recordType: {type: string, enum: [contact, event, payment, issue]}
+        supportsIncremental: {type: boolean}
+        checkpointStrategy: {type: string, enum: [page, run]}
+    StreamCatalog:
+      type: object
+      properties:
+        source: {$ref: '#/components/schemas/Source'}
+        streams: {type: array, items: {$ref: '#/components/schemas/StreamSummary'}}
+        health:
+          type: object
+          nullable: true
+          properties:
+            ok: {type: boolean}
+            message: {type: string}
+    Schema:
+      type: object
+      properties:
+        source: {$ref: '#/components/schemas/Source'}
+        stream: {type: string}
+        version: {type: string}
+        fields:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              type: {type: string}
+              nullable: {type: boolean}
+        sampleSize: {type: integer}
+        discoveredAt: {type: string, format: date-time}
+    StreamCheckpoint:
+      type: object
+      properties:
+        stream: {type: string}
+        status: {type: string}
+        lastSyncAt: {type: string, format: date-time, nullable: true}
+        cursor: {type: string, nullable: true}
+        syncToken: {type: string, nullable: true}
+        watermark: {type: string, format: date-time, nullable: true}
+        checkpoint: {type: object, nullable: true, additionalProperties: true}
+    SourceStatus:
+      type: object
+      properties:
+        source: {$ref: '#/components/schemas/Source'}
+        status: {type: string, enum: [never_synced, running, success, failed]}
+        lastSyncAt: {type: string, format: date-time, nullable: true}
+        records: {type: integer}
+        failures: {type: integer}
+        retryCount: {type: integer}
+        cursor: {type: string, nullable: true}
+        syncToken: {type: string, nullable: true}
+        watermark: {type: string, format: date-time, nullable: true}
+        error: {type: string, nullable: true}
+        streams: {type: array, items: {$ref: '#/components/schemas/StreamCheckpoint'}}
+    SyncJob:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        sources: {type: array, items: {$ref: '#/components/schemas/Source'}}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+        attempts: {type: integer}
+        maxAttempts: {type: integer}
+        runAfter: {type: string, format: date-time}
+        lockedBy: {type: string, nullable: true}
+        leaseExpiresAt: {type: string, format: date-time, nullable: true}
+        startedAt: {type: string, format: date-time, nullable: true}
+        completedAt: {type: string, format: date-time, nullable: true}
+        lastError: {type: string, nullable: true}
+        cancelRequested: {type: boolean}
+        requestedBy: {type: string, nullable: true}
+        result: {type: object, nullable: true, additionalProperties: true}
+    JobAccepted:
+      type: object
+      required: [jobId, status, deduplicated]
+      properties:
+        jobId: {type: string, format: uuid}
+        status: {type: string, enum: [queued, running]}
+        deduplicated: {type: boolean}
+    SourceLock:
+      type: object
+      properties:
+        source: {type: string}
+        lockedBy: {type: string}
+        expiresAt: {type: string, format: date-time}
+    UnifiedRecord:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        source: {$ref: '#/components/schemas/Source'}
+        stream: {type: string}
+        sourceId: {type: string}
+        recordType: {type: string}
+        name: {type: string, nullable: true}
+        email: {type: string, nullable: true}
+        title: {type: string, nullable: true}
+        amount: {type: string, nullable: true}
+        status: {type: string, nullable: true}
+        sourceUpdatedAt: {type: string, format: date-time}
+        isDeleted: {type: boolean}
+        rawData: {type: object, nullable: true, additionalProperties: true}
+    SyncLog:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        jobId: {type: string, format: uuid}
+        source: {$ref: '#/components/schemas/Source'}
+        stream: {type: string}
+        mode: {type: string, enum: [full, incremental]}
+        startedAt: {type: string, format: date-time}
+        completedAt: {type: string, format: date-time, nullable: true}
+        durationMs: {type: integer, nullable: true}
+        recordsFetched: {type: integer}
+        recordsInserted: {type: integer}
+        recordsUpdated: {type: integer}
+        recordsDeleted: {type: integer}
+        retryCount: {type: integer}
+        fallbackTriggered: {type: boolean}
+        status: {type: string, enum: [running, success, failed]}
+        error: {type: string, nullable: true}
+    Pagination:
+      type: object
+      properties:
+        page: {type: integer}
+        pageSize: {type: integer}
+        total: {type: integer}
+        totalPages: {type: integer}
+    RecordPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/UnifiedRecord'}}
+        pagination: {$ref: '#/components/schemas/Pagination'}
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+            requestId: {type: string}

@@ -1,0 +1,79 @@
+erDiagram
+  sync_jobs ||--o{ sync_logs : "job_id"
+  sync_jobs ||--o{ sync_run_records : "run_id"
+  sync_jobs {
+    string id PK
+    json sources
+    string status
+    int attempts
+    datetime run_after
+    datetime lease_expires_at
+    string locked_by
+    bool cancel_requested
+  }
+  stream_state {
+    string source
+    string stream
+    text cursor
+    text sync_token
+    datetime watermark
+    json checkpoint
+    string last_status
+  }
+  sync_locks {
+    string source PK
+    string locked_by
+    datetime expires_at
+  }
+  unified_records {
+    bigint id PK
+    string source
+    string stream
+    string source_id
+    string record_type
+    datetime source_updated_at
+    bool is_deleted
+    json raw_data
+  }
+  hubspot_records {
+    bigint id PK
+    string source_id UK
+    datetime source_updated_at
+  }
+  calendar_records {
+    bigint id PK
+    string source_id UK
+    datetime source_updated_at
+  }
+  payment_records {
+    bigint id PK
+    string source_id UK
+    decimal amount
+  }
+  github_records {
+    bigint id PK
+    string source_id UK
+    datetime closed_at
+  }
+  stream_schemas {
+    bigint id PK
+    string source
+    string stream
+    string version
+    json fields
+  }
+  data_validation_errors {
+    bigint id PK
+    string source
+    string job_id
+    text message
+  }
+  audit_log {
+    bigint id PK
+    string actor
+    string action
+    string target
+    json metadata
+  }
+  sync_run_records }o--|| unified_records : "source_id sighting"
+  stream_state ||--o{ unified_records : "source + stream"

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>SYNCFORGE architecture</title>
+<style>
+  :root {
+    --ink: #0b1520;
+    --muted: #5b6b7c;
+    --line: #cbd8e4;
+    --teal: #0f766e;
+    --teal-soft: #e6f4f1;
+    --blue: #1d4ed8;
+    --blue-soft: #e8eefc;
+    --amber: #b45309;
+    --amber-soft: #fdf1de;
+    --gray-soft: #f4f7fa;
+    --red: #b42318;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 1600px;
+    height: 900px;
+    padding: 40px 48px;
+    background: #fbfdff;
+    color: var(--ink);
+    font-family: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+  }
+  header { display: flex; align-items: baseline; gap: 18px; margin-bottom: 6px; }
+  h1 { font-size: 34px; margin: 0; letter-spacing: -0.5px; }
+  header .tag { font-size: 13px; letter-spacing: 2px; color: var(--teal); font-weight: 700; }
+  .lede { margin: 0 0 26px; color: var(--muted); font-size: 15px; }
+  .grid { display: grid; grid-template-columns: 250px 40px 330px 40px 470px 40px 330px; align-items: stretch; }
+  .col { display: flex; flex-direction: column; gap: 14px; }
+  .arrow { display: flex; align-items: center; justify-content: center; color: #93a7ba; font-size: 30px; }
+  .lane-title { font-size: 11px; letter-spacing: 1.8px; color: var(--muted); font-weight: 700; margin-bottom: 2px; }
+  .box {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #fff;
+    padding: 13px 15px;
+    box-shadow: 0 1px 2px rgba(11, 21, 32, .05);
+  }
+  .box h3 { margin: 0 0 4px; font-size: 14px; }
+  .box p { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+  .box .mono { font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; color: var(--ink); }
+  .box.teal { border-color: #9fd3c9; background: var(--teal-soft); }
+  .box.blue { border-color: #b9c8f5; background: var(--blue-soft); }
+  .box.amber { border-color: #efd4a6; background: var(--amber-soft); }
+  .box.gray { background: var(--gray-soft); }
+  .chip { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .6px; padding: 2px 7px; border-radius: 999px; background: #fff; border: 1px solid var(--line); color: var(--muted); }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  .kv { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+  .kv b { color: var(--ink); font-weight: 600; }
+  footer { margin-top: 26px; display: flex; gap: 26px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 14px; }
+  footer b { color: var(--ink); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>SYNCFORGE architecture</h1>
+    <span class="tag">INCREMENTAL SYNCHRONIZATION ENGINE</span>
+  </header>
+  <p class="lede">Four provider connectors feed one checkpointed pipeline. Scheduling, execution and HTTP serving are separate processes sharing MySQL as the queue, the state store and the audit trail.</p>
+
+  <div class="grid">
+    <div class="col">
+      <div class="lane-title">TRIGGERS &amp; CLIENTS</div>
+      <div class="box"><h3>Operations console</h3><p>React 18 + Ant Design. Reads status, jobs, records, logs, schemas.</p></div>
+      <div class="box"><h3>External webhooks</h3><p>HubSpot signature v3, Google channel token, payment HMAC. Verified, then enqueued.</p></div>
+      <div class="box gray"><h3>Scheduler</h3><p>node-cron tick → deduplicated job.<br /><span class="mono">SYNC_CRON */5 * * * *</span></p></div>
+      <div class="box gray"><h3>Operator / cURL</h3><p><span class="mono">POST /sync</span><br />returns <span class="mono">202 { jobId }</span></p></div>
+    </div>
+
+    <div class="arrow">▶</div>
+
+    <div class="col">
+      <div class="lane-title">CONTROL PLANE</div>
+      <div class="box teal"><h3>API process</h3><p>Express 4 + Zod, Helmet, rate limits, request IDs, OpenAPI, audit log. Never runs a sync inline.</p></div>
+      <div class="box"><h3>Durable queue</h3><p><span class="mono">sync_jobs</span> claimed with <span class="mono">FOR UPDATE SKIP LOCKED</span>; lease expiry reclaims work from dead workers.</p></div>
+      <div class="box"><h3>Source locks</h3><p><span class="mono">sync_locks</span> row per source with owner + lease. Not <span class="mono">GET_LOCK</span>: advisory locks die with pooled connections.</p></div>
+      <div class="box amber"><h3>Failure policy</h3><p>transient → backoff · rate_limited → reset wait · invalid_checkpoint → one full backfill · permission → fail fast</p></div>
+    </div>
+
+    <div class="arrow">▶</div>
+
+    <div class="col">
+      <div class="lane-title">DATA PLANE — WORKER</div>
+      <div class="box teal"><h3>Worker process</h3><p>Claims a job, acquires the source lease, runs the engine with a cancellation signal and job timeout.</p></div>
+      <div class="box"><h3>Synchronization engine</h3><p>Frozen window <span class="mono">[start−overlap, end−lag]</span>; watermark advances only on the final page; tombstones reconcile at the end of a full run.</p></div>
+      <div class="box blue"><h3>Connector SDK</h3><p>Typed streams, schema discovery, checkpoint strategy, error classification, injected HTTP client with timeouts and <span class="mono">Retry-After</span>.</p></div>
+      <div class="stack">
+        <div class="box"><div class="kv"><span><span class="dot" style="background:#0f766e"></span><b>HubSpot</b> contacts</span><span class="chip">PAGE CURSOR</span></div></div>
+        <div class="box"><div class="kv"><span><span class="dot" style="background:#1d4ed8"></span><b>Google Calendar</b> events</span><span class="chip">SYNC TOKEN</span></div></div>
+        <div class="box"><div class="kv"><span><span class="dot" style="background:#111827"></span><b>GitHub</b> issues</span><span class="chip">LINK CURSOR</span></div></div>
+        <div class="box"><div class="kv"><span><span class="dot" style="background:#b45309"></span><b>Payments</b> (mock)</span><span class="chip">PAGE CURSOR</span></div></div>
+      </div>
+      <div class="box gray"><h3>Per-page transaction</h3><p>existence queries → multi-row upserts (provider + unified, staleness enforced) → sighting rows → checkpoint. One commit.</p></div>
+    </div>
+
+    <div class="arrow">▶</div>
+
+    <div class="col">
+      <div class="lane-title">MYSQL 8.4</div>
+      <div class="box"><h3>State &amp; queue</h3><p><span class="mono">sync_jobs</span> · <span class="mono">sync_locks</span><br /><span class="mono">stream_state</span> · <span class="mono">sync_run_records</span></p></div>
+      <div class="box"><h3>Records</h3><p><span class="mono">unified_records</span> keyed by <span class="mono">(source, source_id)</span> plus four provider tables with raw JSON.</p></div>
+      <div class="box"><h3>Governance</h3><p><span class="mono">stream_schemas</span><br /><span class="mono">data_validation_errors</span><br /><span class="mono">audit_log</span> · <span class="mono">sync_logs</span></p></div>
+      <div class="box gray"><h3>Observability</h3><p><span class="mono">/metrics</span> queue depth from SQL, structured redacted JSON logs, per-run counters.</p></div>
+    </div>
+  </div>
+
+  <footer>
+    <span><b>Guarantees</b> at-least-once, idempotent on <b>(source, source_id)</b>, page-atomic checkpoints, stale writes rejected</span>
+    <span><b>Verified</b> 60 unit tests · 9 MySQL integration tests · 7.18× / 2.13× measured ingestion speedups</span>
+    <span><b>Processes</b> api · worker · scheduler · mysql · nginx</span>
+  </footer>
+</body>
+</html>

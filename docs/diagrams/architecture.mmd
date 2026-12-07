@@ -1,0 +1,51 @@
+flowchart LR
+  subgraph Clients
+    UI[SYNCFORGE console]
+    HOOK[Provider webhooks]
+    CRON[Scheduler cron]
+  end
+
+  subgraph Control["Control plane"]
+    API[API process<br/>Express + Zod]
+    JOBS[(sync_jobs)]
+    LOCKS[(sync_locks)]
+    SCHED[Scheduler process]
+  end
+
+  subgraph Data["Data plane"]
+    WORKER[Worker process<br/>leases + backoff]
+    SDK[Connector SDK]
+    HS[HubSpot contacts]
+    GC[Google Calendar events]
+    GH[GitHub issues]
+    PAY[Mock payments]
+  end
+
+  subgraph Store["MySQL 8.4"]
+    STATE[(stream_state)]
+    RUN[(sync_run_records)]
+    UNI[(unified_records)]
+    PROV[(provider tables)]
+    SCH[(stream_schemas)]
+    LOG[(sync_logs / audit_log)]
+  end
+
+  UI -->|POST /sync| API
+  HOOK --> API
+  CRON --> SCHED
+  API --> JOBS
+  SCHED --> JOBS
+  WORKER -->|FOR UPDATE SKIP LOCKED| JOBS
+  WORKER --> LOCKS
+  WORKER --> SDK
+  SDK --> HS
+  SDK --> GC
+  SDK --> GH
+  SDK --> PAY
+  WORKER -->|persistPage transaction| STATE
+  WORKER --> RUN
+  WORKER --> UNI
+  WORKER --> PROV
+  WORKER --> SCH
+  WORKER --> LOG
+  API -->|status, records, jobs| Store

@@ -1,0 +1,34 @@
+{
+  "metadata": {
+    "generatedAt": "2026-12-07T17:20:42.834Z",
+    "node": "v26.13.0",
+    "platform": "win32 10.0.19045 (x64)",
+    "cpu": "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz",
+    "cpuCount": 8,
+    "totalMemoryGb": 7.9,
+    "mysqlVersion": "8.4.13",
+    "database": "MySQL 8.4 in Docker Desktop",
+    "batchSize": 250,
+    "workload": "deterministic synthetic GitHub-issue shaped rows (~400 bytes JSON payload each)",
+    "methodology": "Same database, same driver, same rows. Baseline reproduces the upstream per-record write path; optimized calls the production persistPage. Query counts are measured from Knex query events. Latency percentiles are per-record for baseline and per-batch for optimized because the write units differ."
+  },
+  "scenario": "optimized",
+  "records": 1000,
+  "persisted": 1000,
+  "durationMs": 1353.1,
+  "throughputRecordsPerSecond": 739,
+  "queries": 28,
+  "queriesPerRecord": 0.028,
+  "latencyMs": {
+    "p50": 333.226,
+    "p95": 375.083,
+    "p99": 375.083,
+    "mean": 338.213,
+    "unit": "per 250-record batch"
+  },
+  "memory": {
+    "heapUsedBeforeMb": 18.9,
+    "peakRssMb": 94
+  },
+  "cpuMs": 140
+}
