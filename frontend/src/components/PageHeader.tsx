@@ -1,0 +1,2 @@
+import { Typography } from 'antd'; import type { ReactNode } from 'react';
+export default function PageHeader({eyebrow,title,description,action}:{eyebrow:string;title:string;description:string;action?:ReactNode}){return <div className="page-header"><div><span className="eyebrow">{eyebrow}</span><Typography.Title level={2}>{title}</Typography.Title><Typography.Paragraph>{description}</Typography.Paragraph></div>{action}</div>}
